@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.build-hash
+vault/.search-cache.json
+vault/.obsidian/plugins/*/main.js
+vault/.obsidian/plugins/*/styles.css
+vault/.obsidian/workspace.json
+examples/*/vault/.search-cache.json
+*.tsbuildinfo
