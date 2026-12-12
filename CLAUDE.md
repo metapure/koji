@@ -14,7 +14,7 @@ koji/
     cli.ts              CLI entry point — command routing, aliases, help strings
     types.ts            Core interfaces: GojiraConfig, TaskData, EpicData, SprintData, KnowledgeData
     gojira.conf.ts      koji's own config (tracker preset, ENGINE/CLI/VAULT/DOCS/PRESET domains)
-    lib/                Engine modules (14 files):
+    lib/                Engine modules (17 files):
       config.ts           Config loading, vault path resolution, KOJI_VAULT env var
       task.ts             Task CRUD (new, move, assign, show, edit, sync)
       epic.ts             Epic CRUD (new, list, show, assign, close)
@@ -29,6 +29,10 @@ koji/
       ai-mode.ts          AI mode flag (plain output, no colors)
       domain.ts           Domain CRUD, auto-rebuild, source hash
       migrate.ts          One-time vault migration utility
+      way.ts              Wayfinding: map (epic) of sprintless decision tickets, frontier
+      tags.ts             Derived tag namespaces; hand-applied tags carried through
+      lock.ts             Directory lock making id allocation + write atomic
+  test/                 node:test suites over dist/ (npm test)
   vault/                koji's own task vault (dogfooding)
   presets/
     tracker/            Sprint board preset (statuses: backlog→done, types: story/bug/chore)
@@ -44,6 +48,7 @@ koji/
 ```bash
 npm run build         # Compile TypeScript (src/ → dist/)
 npm run dev           # Watch mode compilation
+npm test              # Build, then run test/*.test.js
 ```
 
 The CLI auto-rebuilds when source files change (hash-based detection in `domain.ts`).

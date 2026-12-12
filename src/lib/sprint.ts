@@ -3,7 +3,7 @@ import path from 'node:path';
 import { writeFile, readdir } from 'node:fs/promises';
 import matter from 'gray-matter';
 import type { TaskData, SprintData } from '../types.js';
-import { getConfig, vaultPath, today } from './config.js';
+import { getConfig, vaultPath, today, isClosed } from './config.js';
 import { read, update, stripWikilink, wrapWikilink } from './frontmatter.js';
 import { findSprintFile } from './id.js';
 import { bold, dim, gray, colorStatus } from './color.js';
@@ -60,7 +60,7 @@ export async function sprintNew(args: string[]): Promise<void> {
     '```dataview',
     'TABLE status, assignee, points, title',
     'FROM "tasks"',
-    'WHERE sprint = this.file.link AND status != "done"',
+    'WHERE sprint = this.file.link AND status != "done" AND status != "canceled"',
     'SORT points DESC',
     '```',
     '',
@@ -94,7 +94,7 @@ export async function sprintClose(args: string[]): Promise<void> {
   for (const f of files) {
     if (!f.endsWith('.md')) continue;
     const task = await read<TaskData>(path.join(tasksDir, f));
-    if (stripWikilink(task.data.sprint).toUpperCase() === id.toUpperCase() && task.data.status !== 'done') {
+    if (stripWikilink(task.data.sprint).toUpperCase() === id.toUpperCase() && !isClosed(task.data.status)) {
       carryOver.push(task.data);
     }
   }
@@ -159,7 +159,7 @@ export async function sprintCarry(args: string[]): Promise<void> {
     const task = await read<TaskData>(filePath);
     const taskSprint = stripWikilink(task.data.sprint).toUpperCase();
 
-    if (targetSprints.has(taskSprint) && task.data.status !== 'done') {
+    if (targetSprints.has(taskSprint) && !isClosed(task.data.status)) {
       const originalSprint = stripWikilink(task.data.sprint);
       await update(filePath, {
         sprint: wrapWikilink(config.currentSprint),

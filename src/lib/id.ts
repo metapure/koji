@@ -73,6 +73,28 @@ export async function findFileById(dir: string, id: string): Promise<string | nu
   return path.join(dir, match);
 }
 
+const STEM_ID_RE = /^([A-Z][A-Z0-9_-]*-E?\d+)-/i;
+
+/**
+ * Map every id in a directory to its filename stem, for `resolveWikilink`.
+ *
+ * Reads filenames only — no frontmatter parsing — so it stays cheap enough to call
+ * once per command. Relies on the same filename-prefix convention as `findFileById`.
+ */
+export async function buildStemLookup(dir: string): Promise<Record<string, string>> {
+  const files = await readdir(dir);
+  const lookup: Record<string, string> = {};
+
+  for (const f of files) {
+    if (!f.endsWith('.md')) continue;
+    const stem = f.slice(0, -3);
+    const m = stem.match(STEM_ID_RE);
+    if (m) lookup[m[1].toUpperCase()] = stem;
+  }
+
+  return lookup;
+}
+
 const MAX_DOMAIN_DISTANCE = 2;
 
 export function normalizeTaskId(raw: string, domains: string[]): NormalizeResult {

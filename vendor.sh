@@ -9,7 +9,7 @@ usage() {
 Usage: $(basename "$0") <target-project-dir>
 
 Vendors the gojira CLI engine into <target>/gojira/.
-Copies only engine files (src/lib/, cli.ts, types.ts, package.json, tsconfig.json).
+Copies only engine files (src/lib/, cli.ts, types.ts, test/, package.json, tsconfig.json).
 Preserves existing gojira.conf.ts and vault/ in the target.
 
 First run also scaffolds a starter gojira.conf.ts and empty vault structure.
@@ -23,7 +23,7 @@ TARGET_ROOT="$(cd "$TARGET_ROOT" && pwd)"
 [[ ! -d "$TARGET_ROOT" ]] && echo "Error: $TARGET_ROOT is not a directory" && exit 1
 
 TARGET="$TARGET_ROOT/gojira"
-mkdir -p "$TARGET/src/lib" "$TARGET/completions"
+mkdir -p "$TARGET/src/lib" "$TARGET/completions" "$TARGET/test"
 
 # --- Engine sync ---
 echo "Syncing engine → $TARGET"
@@ -33,6 +33,7 @@ cp "$SOURCE/src/types.ts"  "$TARGET/src/"
 cp "$SOURCE/package.json"  "$TARGET/"
 cp "$SOURCE/tsconfig.json" "$TARGET/"
 cp "$SOURCE/completions/"* "$TARGET/completions/" 2>/dev/null || true
+rsync -a --delete "$SOURCE/test/" "$TARGET/test/"
 
 # --- Version stamp ---
 COMMIT=$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -54,9 +55,9 @@ import type { GojiraConfig } from './types.js';
 const config: GojiraConfig = {
   vaultDir: 'vault',
   currentSprint: '',
-  domains: ['GENERAL'],
-  statuses: ['backlog', 'todo', 'in-progress', 'review', 'done'],
-  taskTypes: ['story', 'bug', 'chore'],
+  domains: ['GENERAL', 'WAY'],
+  statuses: ['backlog', 'todo', 'in-progress', 'review', 'done', 'canceled'],
+  taskTypes: ['story', 'bug', 'chore', 'research', 'prototype', 'grilling', 'errand'],
   assigneeAlias: '',
   knowledgeCategories: ['concept', 'pattern', 'flow', 'rule', 'decision'],
 };
@@ -75,6 +76,7 @@ if [[ ! -d "$TARGET/vault" ]]; then
   cp "$SOURCE/vault/_views/board.md" "$TARGET/vault/_views/"
   cp "$SOURCE/vault/_views/knowledge-index.md" "$TARGET/vault/_views/" 2>/dev/null || true
   cp "$SOURCE/vault/guide.md"        "$TARGET/vault/"
+  cp "$SOURCE/vault/domains/WAY.md"  "$TARGET/vault/domains/" 2>/dev/null || true
 
   cat > "$TARGET/vault/home.md" <<'HOME'
 ---

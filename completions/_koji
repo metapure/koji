@@ -5,10 +5,11 @@
 #   fpath=(/path/to/gojira/completions $fpath)
 #   autoload -Uz compinit && compinit
 
-local -a domains statuses task_types
-domains=(GENERAL)
+local -a domains statuses task_types way_kinds
+domains=(AUTH CARDS KYC ADMIN PAY INFRA DEVOPS MOBILE WAY)
 statuses=(backlog todo in-progress review done)
-task_types=(story bug chore)
+task_types=(story bug chore research prototype grilling errand)
+way_kinds=(research prototype grilling errand)
 
 _koji_global_flags() {
   _arguments -S \
@@ -28,11 +29,16 @@ _koji_type_values() {
   _describe 'type' task_types
 }
 
+_koji_kind_values() {
+  _describe 'kind' way_kinds
+}
+
 _koji_task_new() {
   _arguments -S \
     '(--domain -d)'{--domain,-d}'[Domain prefix]:domain:_koji_domain_values' \
     '(--title -t)'{--title,-t}'[Task title]:title:' \
     '(--sprint -s)'{--sprint,-s}'[Sprint ID]:sprint:' \
+    '--no-sprint[Belongs to no sprint — stays off the board]' \
     '(--assignee -a)'{--assignee,-a}'[Assignee]:assignee:' \
     '(--points -p)'{--points,-p}'[Story points]:points:' \
     '--parent[Parent epic ID]:epic:' \
@@ -49,10 +55,19 @@ _koji_task_move() {
     '(--help -h)'{--help,-h}'[Show help]'
 }
 
+_koji_task_retype() {
+  _arguments -S \
+    '1:task ID:' \
+    '2:type:_koji_type_values' \
+    '--ai[Machine-readable output]' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
 _koji_task_assign() {
   _arguments -S \
     '1:task ID:' \
     '2:assignee:' \
+    '--clear[Release the claim, returning the task to the frontier]' \
     '--ai[Machine-readable output]' \
     '(--help -h)'{--help,-h}'[Show help]'
 }
@@ -70,20 +85,117 @@ _koji_task_edit() {
     '(--help -h)'{--help,-h}'[Show help]'
 }
 
+_koji_task_block() {
+  _arguments -S \
+    '1:task ID:' \
+    '*:blocker ID:' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_task_unblock() {
+  _arguments -S \
+    '1:task ID:' \
+    '--all[Remove every blocker]' \
+    '*:blocker ID:' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_task_resolve() {
+  _arguments -S \
+    '1:task ID:' \
+    '(--answer -A)'{--answer,-A}'[The resolution]:answer:' \
+    '(--gist -g)'{--gist,-g}'[One-line summary for the map index]:gist:' \
+    '(--know -k)'{--know,-k}'[Also mint a knowledge entry]' \
+    '--term[Knowledge entry term]:term:' \
+    '--category[Knowledge category]:category:_koji_category_values' \
+    '--no-index[Skip appending to the parent epic]' \
+    '--ai[Machine-readable output]' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_way_new() {
+  _arguments -S \
+    '(--title -t)'{--title,-t}'[Map title]:title:' \
+    '(--domain -d)'{--domain,-d}'[Domain (default WAY)]:domain:_koji_domain_values' \
+    '--dest[What this map is finding its way to]:destination:' \
+    '--ai[Machine-readable output]' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_way_ticket() {
+  _arguments -S \
+    '1:map ID:' \
+    '(--title -t)'{--title,-t}'[The question this ticket resolves]:title:' \
+    '--kind[Ticket kind]:kind:_koji_kind_values' \
+    '(--domain -d)'{--domain,-d}'[Domain (defaults to the map domain)]:domain:_koji_domain_values' \
+    '*--blocked-by[Ticket that must resolve first]:ticket ID:' \
+    '--ai[Machine-readable output]' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_way_frontier() {
+  _arguments -S \
+    '1:map ID:' \
+    '--all-open[Also show blocked and claimed tickets]' \
+    '--ai[Machine-readable output]' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_way_show() {
+  _arguments -S \
+    '1:map ID:' \
+    '--ai[Machine-readable output]' \
+    '(--help -h)'{--help,-h}'[Show help]'
+}
+
+_koji_way() {
+  local -a subcmds
+  subcmds=(
+    'new:Create a wayfinding map'
+    'ticket:Add a decision ticket to a map'
+    'frontier:Show what is takeable right now'
+    'show:Load a map at low resolution'
+    'n:Create a wayfinding map'
+    't:Add a decision ticket to a map'
+    'f:Show what is takeable right now'
+    's:Load a map at low resolution'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe 'subcommand' subcmds
+    return
+  fi
+
+  case "${words[2]}" in
+    new|n)      shift words; (( CURRENT-- )); _koji_way_new ;;
+    ticket|t)   shift words; (( CURRENT-- )); _koji_way_ticket ;;
+    frontier|f) shift words; (( CURRENT-- )); _koji_way_frontier ;;
+    show|s)     shift words; (( CURRENT-- )); _koji_way_show ;;
+  esac
+}
+
 _koji_task() {
   local -a subcmds
   subcmds=(
     'new:Create a new task'
     'move:Change task status'
+    'retype:Change task type'
     'assign:Change task assignee'
     'show:Display task contents'
     'edit:Open task in \$EDITOR'
+    'block:Add blocking edges'
+    'unblock:Remove blocking edges'
+    'resolve:Answer a decision ticket, close it, index it'
     'sync:Rebuild tags from frontmatter'
     'n:Create a new task'
     'm:Change task status'
+    'rt:Change task type'
     'a:Change task assignee'
     's:Display task contents'
     'e:Open task in \$EDITOR'
+    'b:Add blocking edges'
+    'ub:Remove blocking edges'
+    'r:Answer a decision ticket, close it, index it'
   )
 
   if (( CURRENT == 2 )); then
@@ -94,9 +206,13 @@ _koji_task() {
   case "${words[2]}" in
     new|n)     shift words; (( CURRENT-- )); _koji_task_new ;;
     move|m)    shift words; (( CURRENT-- )); _koji_task_move ;;
+    retype|rt) shift words; (( CURRENT-- )); _koji_task_retype ;;
     assign|a)  shift words; (( CURRENT-- )); _koji_task_assign ;;
     show|s)    shift words; (( CURRENT-- )); _koji_task_show ;;
     edit|e)    shift words; (( CURRENT-- )); _koji_task_edit ;;
+    block|b)   shift words; (( CURRENT-- )); _koji_task_block ;;
+    unblock|ub) shift words; (( CURRENT-- )); _koji_task_unblock ;;
+    resolve|r) shift words; (( CURRENT-- )); _koji_task_resolve ;;
     sync)      _koji_global_flags ;;
   esac
 }
@@ -292,6 +408,11 @@ _koji_list() {
     '(--assignee -a)'{--assignee,-a}'[Filter by assignee]:assignee:' \
     '(--sprint -s)'{--sprint,-s}'[Filter by sprint]:sprint:' \
     '--all[Show tasks across all sprints]' \
+    '--parent[Only children of this epic]:epic:' \
+    '--orphan[Only tasks without a parent epic]' \
+    '--unassigned[Only unclaimed tasks]' \
+    '--unblocked[Only tasks whose blockers are all done]' \
+    '--blocked[Only tasks with an open blocker]' \
     '--ai[Machine-readable output]' \
     '(--help -h)'{--help,-h}'[Show help]' \
     '*:filter:('"${domains[*]} ${statuses[*]} ${task_types[*]}"')'
@@ -314,6 +435,7 @@ _koji() {
     'sprint:Manage sprints'
     'epic:Manage epics'
     'know:Knowledge base'
+    'way:Wayfinding maps'
     'list:List tasks'
     'board:Kanban board view'
     'done:Move task to done'
@@ -327,6 +449,7 @@ _koji() {
     's:Manage sprints'
     'e:Manage epics'
     'k:Knowledge base'
+    'w:Wayfinding maps'
     'l:List tasks'
     'ls:List tasks'
     'b:Kanban board view'
@@ -346,6 +469,7 @@ _koji() {
     sprint)           shift words; (( CURRENT-- )); _koji_sprint ;;
     epic)             shift words; (( CURRENT-- )); _koji_epic ;;
     know|k)           shift words; (( CURRENT-- )); _koji_know ;;
+    way|w)            shift words; (( CURRENT-- )); _koji_way ;;
     list|l|ls)        shift words; (( CURRENT-- )); _koji_list ;;
     board|b)          shift words; (( CURRENT-- )); _koji_board ;;
     domain|domains)   shift words; (( CURRENT-- )); _koji_domain ;;

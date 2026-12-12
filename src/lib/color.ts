@@ -24,12 +24,18 @@ const STATUS_COLORS: Record<string, ColorFn> = {
   'in-progress': yellow,
   review: magenta,
   done: green,
+  canceled: gray,
 };
 
 const TYPE_COLORS: Record<string, ColorFn> = {
   bug: red,
   story: cyan,
   chore: gray,
+  // Wayfinding types — tickets that resolve a decision rather than build something.
+  research: blue,
+  prototype: magenta,
+  grilling: yellow,
+  errand: gray,
 };
 
 export function colorStatus(status: string): string {

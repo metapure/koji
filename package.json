@@ -8,7 +8,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "dev": "tsc --watch"
+    "dev": "tsc --watch",
+    "test": "npm run build && node --test \"test/*.test.js\""
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",

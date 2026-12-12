@@ -7,6 +7,8 @@ import { DEFAULT_KNOWLEDGE_CATEGORIES } from '../types.js';
 import { getConfig, vaultPath, today } from './config.js';
 import { nextKnowledgeId, findFileById, normalizeKnowledgeId } from './id.js';
 import { read, update } from './frontmatter.js';
+import { buildKnowledgeTags } from './tags.js';
+import { withDirLock } from './lock.js';
 import { slugify, table } from './format.js';
 import { bold, dim, cyan, magenta, yellow, green, blue, gray } from './color.js';
 import { isAiMode } from './ai-mode.js';
@@ -44,10 +46,6 @@ function getCategories(): string[] {
 function colorCategory(cat: string): string {
   const fn = CATEGORY_COLORS[cat];
   return fn ? fn(cat) : cat;
-}
-
-function buildTags(data: Pick<KnowledgeData, 'category' | 'domain'>): string[] {
-  return [`knowledge/${data.category}`, `domain/${data.domain}`];
 }
 
 function resolveId(raw: string): string {
@@ -102,6 +100,65 @@ function extractSummary(content: string, category: string): string {
   return paragraph;
 }
 
+export interface CreateKnowledgeOptions {
+  term: string;
+  domain: string;
+  category?: string;
+  /** Prose to seed named body sections with, keyed by heading (e.g. `{ Decision: '…' }`). */
+  sections?: Record<string, string>;
+  related?: string[];
+}
+
+/**
+ * Write a knowledge entry. Shared by `koji know new` and `koji task resolve --know`,
+ * so a decision minted from a resolved ticket is indistinguishable from a hand-written one.
+ */
+export async function createKnowledgeEntry(
+  opts: CreateKnowledgeOptions,
+): Promise<{ id: string; filePath: string }> {
+  const config = getConfig();
+  const categories = getCategories();
+
+  const domain = opts.domain.toUpperCase();
+  if (!config.domains.includes(domain)) {
+    console.error(`Unknown domain: ${domain}. Known: ${config.domains.join(', ')}`);
+    process.exit(1);
+  }
+
+  const category = opts.category || 'concept';
+  if (!categories.includes(category)) {
+    console.error(`Unknown category: ${category}. Known: ${categories.join(', ')}`);
+    process.exit(1);
+  }
+
+  const dir = await ensureKnowledgeDir();
+  const now = today();
+
+  const sections = CATEGORY_SECTIONS[category] || CATEGORY_SECTIONS['concept'];
+  const body =
+    '\n' + sections.map((s) => `## ${s}\n\n${opts.sections?.[s] ? `${opts.sections[s]}\n\n` : ''}`).join('\n');
+
+  return withDirLock(dir, async () => {
+    const id = await nextKnowledgeId(dir);
+    const filePath = path.join(dir, `${id}-${slugify(opts.term)}.md`);
+
+    const data: Record<string, unknown> = {
+      id,
+      aliases: [id, opts.term],
+      term: opts.term,
+      category,
+      domain,
+      related: opts.related ?? [],
+      tags: buildKnowledgeTags({ category, domain }),
+      created: now,
+      updated: now,
+    };
+
+    await writeFile(filePath, matter.stringify(body, data), 'utf-8');
+    return { id, filePath };
+  });
+}
+
 export async function knowNew(args: string[]): Promise<void> {
   const config = getConfig();
   const categories = getCategories();
@@ -122,42 +179,13 @@ export async function knowNew(args: string[]): Promise<void> {
     process.exit(1);
   }
 
-  const domain = values.domain.toUpperCase();
-  if (!config.domains.includes(domain)) {
-    console.error(`Unknown domain: ${domain}. Known: ${config.domains.join(', ')}`);
-    process.exit(1);
-  }
-
-  const category = values.category || 'concept';
-  if (!categories.includes(category)) {
-    console.error(`Unknown category: ${category}. Known: ${categories.join(', ')}`);
-    process.exit(1);
-  }
-
-  const dir = await ensureKnowledgeDir();
-  const id = await nextKnowledgeId(dir);
-  const slug = slugify(values.term);
-  const filename = `${id}-${slug}.md`;
-  const filePath = path.join(dir, filename);
-  const now = today();
-
-  const data: Record<string, unknown> = {
-    id,
-    aliases: [id, values.term],
+  const { id, filePath } = await createKnowledgeEntry({
     term: values.term,
-    category,
-    domain,
-    related: [],
-    tags: buildTags({ category, domain }),
-    created: now,
-    updated: now,
-  };
+    domain: values.domain,
+    category: values.category,
+  });
 
-  const sections = CATEGORY_SECTIONS[category] || CATEGORY_SECTIONS['concept'];
-  const body = '\n' + sections.map((s) => `## ${s}\n\n`).join('\n');
-
-  await writeFile(filePath, matter.stringify(body, data), 'utf-8');
-  console.log(`Created: ${filename} (${id})`);
+  console.log(`Created: ${path.basename(filePath)} (${id})`);
 }
 
 export async function knowList(args: string[]): Promise<void> {
@@ -370,7 +398,7 @@ export async function knowSync(): Promise<void> {
     if (!f.endsWith('.md')) continue;
     const filePath = path.join(dir, f);
     const file = await read<KnowledgeData>(filePath);
-    const expected = buildTags(file.data);
+    const expected = buildKnowledgeTags(file.data, file.data.tags);
     const current = file.data.tags || [];
     if (JSON.stringify(current) !== JSON.stringify(expected)) {
       await update(filePath, { tags: expected });

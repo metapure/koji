@@ -1,7 +1,7 @@
 import Table from 'cli-table3';
 import { bold, blue, green, dim, gray, colorStatus, colorType, statusColor } from './color.js';
 import { isAiMode } from './ai-mode.js';
-import { assigneeLabel } from './config.js';
+import { assigneeLabel, isClosed } from './config.js';
 import type { ColorFn } from '../types.js';
 
 export function slugify(text: string, maxLen = 50): string {
@@ -206,7 +206,7 @@ export function boardSection(status: string, tasks: BoardTask[], opts: BoardSect
 
   if (!tasks.length) return `${line}\n  ${dim('(no tasks)')}\n`;
 
-  if (status === 'done') {
+  if (isClosed(status)) {
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - RECENT_DAYS);
     const recent = tasks.filter((t) => t.updated && new Date(t.updated) >= cutoff);

@@ -3,12 +3,7 @@ import path from 'node:path';
 import type { TaskData, EpicData, SprintData } from '../types.js';
 import { vaultPath } from './config.js';
 import { read, write, stripWikilink, resolveWikilink } from './frontmatter.js';
-
-function buildHierarchicalTags(data: Pick<TaskData, 'domain' | 'status' | 'type' | 'assignee'>): string[] {
-  const tags = [`domain/${data.domain}`, `status/${data.status}`, `type/${data.type}`];
-  if (data.assignee) tags.push(`assignee/${data.assignee}`);
-  return tags;
-}
+import { buildTaskTags } from './tags.js';
 
 async function buildLookup(dir: string): Promise<Record<string, string>> {
   const files = (await readdir(dir)).filter((f) => f.endsWith('.md'));
@@ -56,7 +51,7 @@ async function migrateTasks(epicLookup: Record<string, string>, taskLookup: Reco
       blocked_by: (d.blocked_by || [])
         .filter(Boolean)
         .map((b) => resolveWikilink(stripWikilink(String(b)), taskLookup)),
-      tags: buildHierarchicalTags(d),
+      tags: buildTaskTags(d, d.tags),
       created: d.created,
       updated: d.updated,
     };

@@ -18,6 +18,28 @@ export async function update(filePath: string, updates: Record<string, unknown>)
   return file.data;
 }
 
+const FRONTMATTER_RE = /^(---\r?\n[\s\S]*?\r?\n---\r?\n)([\s\S]*)$/;
+
+/**
+ * Rewrite only the body of a file, leaving the frontmatter block byte-identical.
+ *
+ * `update` round-trips the whole file through gray-matter, which re-serializes the
+ * YAML and normalizes quoting. For hand-written epics that is destructive churn, so
+ * body-only edits (appending a `## Resolution`, splicing a `## Decisions` line) go
+ * through here instead.
+ */
+export async function updateBody(filePath: string, transform: (body: string) => string): Promise<void> {
+  const raw = await readFile(filePath, 'utf-8');
+  const match = raw.match(FRONTMATTER_RE);
+
+  if (!match) {
+    await writeFile(filePath, transform(raw), 'utf-8');
+    return;
+  }
+
+  await writeFile(filePath, match[1] + transform(match[2]), 'utf-8');
+}
+
 export function wrapWikilink(value: string | undefined | null): string {
   if (!value || typeof value !== 'string') return '';
   if (value.startsWith('[[')) return value;

@@ -23,7 +23,7 @@ WHERE sprint = link("{{SPRINT}}") AND status = "done"
 ```dataview
 LIST title
 FROM "tasks"
-WHERE sprint = link("{{SPRINT}}") AND status != "done"
+WHERE sprint = link("{{SPRINT}}") AND status != "done" AND status != "canceled"
 ```
 
 ## What Went Well

@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { GojiraConfig, TaskData, ColorFn } from '../types.js';
-import { getConfig, vaultPath } from './config.js';
+import { getConfig, vaultPath, isClosed } from './config.js';
 import { read, stripWikilink } from './frontmatter.js';
 import { table, boardSection, boardCarryOverSection, computeBoardColWidths, colorStatus, colorType, progressBar } from './format.js';
 import { assigneeLabel } from './config.js';
@@ -26,6 +26,10 @@ interface TaskFilters {
   type?: string;
   orphan?: boolean;
   all?: boolean;
+  unblocked?: boolean;
+  blocked?: boolean;
+  unassigned?: boolean;
+  parent?: string;
   includeCarryOver?: boolean;
   _closedSprintIds?: Set<string>;
 }
@@ -69,15 +73,20 @@ export function parseSmartFilters(positionals: string[], config: GojiraConfig): 
   return filters;
 }
 
-async function loadTasks(filters: TaskFilters = {}): Promise<TaskData[]> {
+export async function loadTasks(filters: TaskFilters = {}): Promise<TaskData[]> {
   const dir = vaultPath('tasks');
   const files = await readdir(dir);
   const tasks: TaskData[] = [];
+  // Status of every task in the vault, not just the ones that survive the filters —
+  // a blocker outside the current filter must still resolve.
+  const statusById = new Map<string, string>();
 
   for (const f of files) {
     if (!f.endsWith('.md')) continue;
     const file = await read<TaskData>(path.join(dir, f));
     const d = file.data;
+
+    statusById.set(String(d.id).toUpperCase(), d.status);
 
     if (filters.sprint) {
       const taskSprint = stripWikilink(d.sprint).toUpperCase();
@@ -88,7 +97,7 @@ async function loadTasks(filters: TaskFilters = {}): Promise<TaskData[]> {
         filters.includeCarryOver &&
         !matchesSprint &&
         inClosedSprint &&
-        (d.status !== 'done' || recentlyDone);
+        (!isClosed(d.status) || recentlyDone);
       if (!matchesSprint && !isCarryOver) continue;
       if (isCarryOver) d._carryOver = true;
     }
@@ -98,12 +107,31 @@ async function loadTasks(filters: TaskFilters = {}): Promise<TaskData[]> {
     if (filters.domain && d.domain !== filters.domain.toUpperCase()) continue;
     if (filters.type && d.type !== filters.type) continue;
     if (filters.orphan && d.parent) continue;
-    if (filters.orphan && !filters.all && !filters.status && d.status === 'done') continue;
+    if (filters.orphan && !filters.all && !filters.status && isClosed(d.status)) continue;
+    if (filters.unassigned && d.assignee) continue;
+    if (filters.parent && stripWikilink(d.parent).toUpperCase() !== filters.parent.toUpperCase()) continue;
 
     tasks.push(d);
   }
 
-  return tasks;
+  if (!filters.unblocked && !filters.blocked) return tasks;
+
+  // Second pass, now that every status is known. A dangling blocker counts as open —
+  // conservative, so a broken link never silently promotes a task onto the frontier.
+  const dangling = new Set<string>();
+  const openBlockerCount = (d: TaskData): number =>
+    (d.blocked_by || []).filter(Boolean).filter((b) => {
+      const blockerId = stripWikilink(String(b)).toUpperCase();
+      const status = statusById.get(blockerId);
+      if (status === undefined) dangling.add(blockerId);
+      return status === undefined || !isClosed(status);
+    }).length;
+
+  const result = tasks.filter((d) => (filters.unblocked ? openBlockerCount(d) === 0 : openBlockerCount(d) > 0));
+
+  for (const id of dangling) console.warn(`Warning: blocker "${id}" does not exist — treated as open`);
+
+  return result;
 }
 
 export async function list(args: string[]): Promise<void> {
@@ -118,12 +146,25 @@ export async function list(args: string[]): Promise<void> {
       type: { type: 'string', short: 't' },
       orphan: { type: 'boolean' },
       all: { type: 'boolean' },
+      unblocked: { type: 'boolean' },
+      blocked: { type: 'boolean' },
+      unassigned: { type: 'boolean' },
+      parent: { type: 'string' },
     },
     allowPositionals: true,
   });
 
   const smart = parseSmartFilters(positionals, config);
   const filters: TaskFilters = { ...smart, ...Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined)) };
+
+  if (filters.unassigned && filters.assignee) {
+    console.warn('--unassigned ignored: --assignee given');
+    filters.unassigned = false;
+  }
+  if (filters.unblocked && filters.blocked) {
+    console.warn('--blocked ignored: --unblocked given');
+    filters.blocked = false;
+  }
 
   const isDefaultSprint = !filters.sprint && !filters.all;
   if (isDefaultSprint) {
@@ -145,6 +186,10 @@ export async function list(args: string[]): Promise<void> {
   if (filters.type) filterParts.push(`Type: ${filters.type}`);
   if (filters.assignee) filterParts.push(`Assignee: ${filters.assignee}`);
   if (filters.orphan) filterParts.push('Orphan: yes');
+  if (filters.parent) filterParts.push(`Parent: ${filters.parent}`);
+  if (filters.unassigned) filterParts.push('Unassigned: yes');
+  if (filters.unblocked) filterParts.push('Unblocked: yes');
+  if (filters.blocked) filterParts.push('Blocked: yes');
   if (filterParts.length) console.log((ai ? filterParts.join(' | ') : dim(filterParts.join('  |  '))) + '\n');
 
   if (!tasks.length) {
@@ -173,7 +218,7 @@ export async function list(args: string[]): Promise<void> {
     : { Status: colorStatus, Type: colorType, ID: bold, Pts: dim };
 
   console.log(table(headers, rows, { colorizers }));
-  const totalPts = tasks.reduce((s, t) => s + (t.points || 0), 0);
+  const totalPts = tasks.filter((t) => t.status !== 'canceled').reduce((s, t) => s + (t.points || 0), 0);
   console.log(`\n${tasks.length} task(s), ${ai ? totalPts : bold(String(totalPts))} total points`);
 }
 
@@ -218,7 +263,7 @@ export async function board(args: string[]): Promise<void> {
     // sprint file may not exist yet
   }
 
-  const totalPts = tasks.reduce((s, t) => s + (t.points || 0), 0);
+  const totalPts = tasks.filter((t) => t.status !== 'canceled').reduce((s, t) => s + (t.points || 0), 0);
   const donePts = tasks.filter((t) => t.status === 'done').reduce((s, t) => s + (t.points || 0), 0);
 
   const ai = isAiMode();

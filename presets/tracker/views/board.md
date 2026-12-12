@@ -46,3 +46,12 @@ FROM "tasks"
 WHERE status = "done"
 SORT domain ASC, id ASC
 ```
+
+## Canceled
+
+```dataview
+TABLE assignee, points, title
+FROM "tasks"
+WHERE status = "canceled"
+SORT domain ASC, id ASC
+```

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
-import { taskNew, taskMove, taskAssign, taskShow, taskSync, taskEdit } from './lib/task.js';
+import { taskNew, taskMove, taskRetype, taskAssign, taskShow, taskSync, taskEdit, taskBlock, taskUnblock, taskResolve } from './lib/task.js';
 import { sprintNew, sprintClose, sprintCarry } from './lib/sprint.js';
 import { epicNew, epicList, epicShow, epicAssign, epicClose } from './lib/epic.js';
 import { knowNew, knowList, knowShow, knowEdit, knowDump, knowSync } from './lib/knowledge.js';
 import { list, board } from './lib/list.js';
+import { wayNew, wayTicket, wayFrontier, wayShow } from './lib/way.js';
 import { search } from './lib/search.js';
 import { migrateLinks } from './lib/migrate.js';
 import { setAiMode } from './lib/ai-mode.js';
@@ -18,15 +19,16 @@ type CommandGroup = Record<string, Handler | string | undefined>;
 
 const CMD_ALIASES: Record<string, string> = {
   t: 'task', s: 'sprint', e: 'epic', k: 'know', l: 'list', ls: 'list', b: 'board', domains: 'domain', move: 'mv',
-  find: 'search', f: 'search',
+  find: 'search', f: 'search', w: 'way',
 };
 
 const SUB_ALIASES: Record<string, Record<string, string>> = {
-  task: { n: 'new', m: 'move', a: 'assign', s: 'show', e: 'edit' },
+  task: { n: 'new', m: 'move', rt: 'retype', a: 'assign', s: 'show', e: 'edit', b: 'block', ub: 'unblock', r: 'resolve' },
   sprint: { n: 'new', c: 'close', k: 'carry' },
   epic: { n: 'new', l: 'list', ls: 'list', s: 'show', a: 'assign', c: 'close' },
   domain: { l: 'list', ls: 'list', n: 'new', remove: 'rm' },
   know: { n: 'new', l: 'list', ls: 'list', s: 'show', e: 'edit', d: 'dump' },
+  way: { n: 'new', t: 'ticket', f: 'frontier', s: 'show' },
 };
 
 const HELP = `
@@ -37,9 +39,13 @@ Usage: koji <command> [subcommand] [options]
 Commands:
   task new   | t n   Create a new task
   task move  | t m   Change task status
-  task assign| t a   Change task assignee
+  task retype| t rt  Change task type (story, bug, chore, errand, …)
+  task assign| t a   Claim a task (--clear to release)
   task show  | t s   Display task contents
   task edit  | t e   Open task in $EDITOR
+  task block | t b   Add blocking edges (blocked_by)
+  task unblock|t ub  Remove blocking edges
+  task resolve|t r   Answer a decision ticket, close it, index it
   task sync         Rebuild tags from frontmatter fields
 
   sprint new  | s n   Create a new sprint
@@ -59,6 +65,11 @@ Commands:
   know dump  | k d   Compact knowledge dump (LLM context)
   know sync         Rebuild knowledge tags
 
+  way new    | w n   Create a wayfinding map (an epic of decision tickets)
+  way ticket | w t   Add a decision ticket to a map
+  way frontier|w f   Show what is takeable on a map right now
+  way show   | w s   Load a map at low resolution
+
   list       | l, ls List tasks (current sprint by default)
   board      | b     Kanban-style board view
   search     | find, f  Hybrid text + semantic search across all tasks/epics/knowledge
@@ -67,11 +78,12 @@ Commands:
 
 Quick shortcuts:
   koji PAY                   List tasks for domain (bare domain auto-detected)
-  koji backlog               List tasks by status (backlog, todo, in-progress, review, done)
+  koji backlog               List tasks by status (backlog, todo, in-progress, review, done, canceled)
   koji PAY-001               Show task (bare ID auto-detected)
   koji PAY-E002              Show epic (bare ID auto-detected)
   koji K-001                 Show knowledge entry (bare ID auto-detected)
   koji done PAY-001          Move task to done
+  koji canceled PAY-001      Move task to canceled (dropped, not built)
   koji review PAY-001        Move task to review
   koji todo PAY-001          Move task to todo
   koji in-progress PAY-001   Move task to in-progress
@@ -105,10 +117,56 @@ Usage: koji task <subcommand> [options]
 Subcommands:
   new    | n   Create a new task
   move   | m   Change task status          koji t m AUTH-001 done
-  assign | a   Change task assignee        koji t a AUTH-001 mark
+  retype | rt  Change task type            koji t rt AUTH-001 chore
+  assign | a   Claim / release a task      koji t a AUTH-001 mark
+               (release with: koji t a AUTH-001 --clear)
   show   | s   Display task contents       koji t s AUTH-001
   edit   | e   Open task in $EDITOR        koji t e AUTH-001
+  block  | b   Add blocking edges          koji t b AUTH-002 AUTH-001
+  unblock| ub  Remove blocking edges       koji t ub AUTH-002 --all
+  resolve| r   Answer + close a ticket     koji t r AUTH-001 -A "Because X"
   sync         Rebuild tags from frontmatter
+
+Resolve:
+  Appends "## Resolution" to the body, closes the ticket, and adds one line to the
+  parent epic's "## Decisions" index. Add --know to also mint a knowledge entry
+  (category: decision) linked back to the ticket.
+
+Blocking:
+  A task is unblocked when every id in its blocked_by is done. Self-blocks and
+  cycles are rejected. Find takeable work with: koji list --unblocked --unassigned
+`;
+
+const WAY_HELP = `
+Usage: koji way <subcommand> [options]
+
+Wayfinding — plan an effort too big for one session as a map of decision tickets,
+resolved one at a time until the route is clear. The map is an epic; its tickets are
+tasks parented to it, carrying no sprint so they stay off the board.
+
+Subcommands:
+  new      | n   Create a map        koji w n -t "Fee snapshots × carve" --dest "..."
+  ticket   | t   Add a ticket        koji w t WAY-E001 -t "Where is it computed?"
+  frontier | f   What is takeable    koji w f WAY-E001 --ai
+  show     | s   Load the map        koji w s WAY-E001 --ai
+
+Flags:
+  new       -t/--title (required), -d/--domain (default WAY), --dest
+  ticket    -t/--title (required), --kind, -d/--domain, --blocked-by (repeatable)
+  frontier  --all-open   Also show blocked and claimed tickets
+
+Ticket kinds: research | prototype | grilling | errand   (default: grilling)
+  errand is manual work that unblocks a decision. "task" is accepted as an alias.
+
+The rest of the protocol uses the ordinary task commands:
+  koji task assign <ID> <you>     Claim — the session's first write
+  koji task assign <ID> --clear   Release a claim taken by mistake
+  koji task block <ID> <ID...>    Wire blocking edges
+  koji task resolve <ID> -A "..." Answer, close, index on the map
+
+Note: "koji way" is this command group, so it prints this help rather than listing
+the WAY domain. Use "koji list WAY --all" for that — the --all matters, since
+wayfinding tickets carry no sprint and the default listing is sprint-scoped.
 `;
 
 const SPRINT_HELP = `
@@ -129,17 +187,21 @@ Usage: koji list [filters] [options]
 
 Filters (positional — auto-detected):
   AUTH              Domain name
-  in-progress       Status (backlog, todo, in-progress, review, done)
-  bug               Type (story, bug, chore)
+  in-progress       Status (backlog, todo, in-progress, review, done, canceled)
+  bug               Type (story, bug, chore, research, prototype, grilling, errand)
   @mark             Assignee
 
 Named flags:
   --domain, -d      Filter by domain
   --status          Filter by status
-  --type, -t        Filter by type (story, bug, chore)
+  --type, -t        Filter by type
   --assignee, -a    Filter by assignee
   --sprint, -s      Filter by sprint (default: current sprint)
   --orphan          Show only tasks without a parent epic
+  --parent          Show only children of an epic
+  --unassigned      Show only unclaimed tasks
+  --unblocked       Show only tasks whose blockers are all done
+  --blocked         Show only tasks with at least one open blocker
   --all             Show tasks across all sprints
 
 Examples:
@@ -148,6 +210,8 @@ Examples:
   koji l @mark bug             Bugs assigned to mark
   koji l --all                 Everything across all sprints
   koji l --orphan --all        Orphan tasks across all sprints
+  koji l --all --parent PAY-E008 --unblocked --unassigned
+                               The frontier of an epic — what is takeable now
 `;
 
 const BOARD_HELP = `
@@ -209,7 +273,7 @@ and semantic (granite-embedding) engines.
 
 Filters (positional — auto-detected, same as list):
   CARDS             Domain name
-  backlog           Status (backlog, todo, in-progress, review, done)
+  backlog           Status (backlog, todo, in-progress, review, done, canceled)
   bug               Type (story, bug, chore)
 
 Named flags:
@@ -254,7 +318,7 @@ Examples:
   koji K-001                              Show entry (bare ID)
 `;
 
-const GROUP_HELP: Record<string, string> = { task: TASK_HELP, sprint: SPRINT_HELP, epic: EPIC_HELP, domain: DOMAIN_HELP, know: KNOW_HELP };
+const GROUP_HELP: Record<string, string> = { task: TASK_HELP, sprint: SPRINT_HELP, epic: EPIC_HELP, domain: DOMAIN_HELP, know: KNOW_HELP, way: WAY_HELP };
 
 function statusShortcut(status: string): Handler {
   return async (args: string[]): Promise<void> => {
@@ -270,9 +334,13 @@ const commands: Record<string, Record<string, Handler | string | undefined>> = {
   task: {
     new: taskNew,
     move: taskMove,
+    retype: taskRetype,
     assign: taskAssign,
     show: taskShow,
     edit: taskEdit,
+    block: taskBlock,
+    unblock: taskUnblock,
+    resolve: taskResolve,
     sync: taskSync,
   },
   sprint: {
@@ -295,10 +363,17 @@ const commands: Record<string, Record<string, Handler | string | undefined>> = {
     dump: knowDump,
     sync: knowSync,
   },
+  way: {
+    new: wayNew,
+    ticket: wayTicket,
+    frontier: wayFrontier,
+    show: wayShow,
+  },
   list: { _default: list, _help: LIST_HELP },
   board: { _default: board, _help: BOARD_HELP },
   search: { _default: search, _help: SEARCH_HELP },
   done: { _default: statusShortcut('done') },
+  canceled: { _default: statusShortcut('canceled') },
   review: { _default: statusShortcut('review') },
   todo: { _default: statusShortcut('todo') },
   'in-progress': { _default: statusShortcut('in-progress') },

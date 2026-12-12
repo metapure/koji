@@ -3,16 +3,65 @@ import path from 'node:path';
 import { readdir, writeFile } from 'node:fs/promises';
 import matter from 'gray-matter';
 import type { EpicData, TaskData, ColorFn } from '../types.js';
-import { getConfig, vaultPath, today } from './config.js';
+import { getConfig, vaultPath, today, isClosed } from './config.js';
 import { nextEpicId, findFileById, normalizeEpicId, normalizeTaskId } from './id.js';
 import { read, update, stripWikilink, stripBodyWikilinks, stripDataviewBlocks } from './frontmatter.js';
+import { withDirLock } from './lock.js';
 import { slugify, table, progressBar, colorStatus, colorType } from './format.js';
 import { assigneeLabel } from './config.js';
 import { bold, dim, gray } from './color.js';
 import { isAiMode } from './ai-mode.js';
 
-export async function epicNew(args: string[]): Promise<void> {
+/** The `## Tasks` dataview every epic ends with. */
+export const EPIC_TASKS_SECTION = [
+  '## Tasks',
+  '',
+  '```dataview',
+  'TABLE status, assignee, sprint, points, title',
+  'FROM "tasks"',
+  'WHERE parent = this.file.link',
+  'SORT status ASC',
+  '```',
+  '',
+].join('\n');
+
+const DEFAULT_EPIC_BODY = ['', '## Overview', '', '', EPIC_TASKS_SECTION].join('\n');
+
+/** Write a new epic file. Shared by `koji epic new` and `koji way new`. */
+export async function createEpic(opts: {
+  domain: string;
+  title: string;
+  body?: string;
+}): Promise<{ id: string; filePath: string }> {
   const config = getConfig();
+
+  const domain = opts.domain.toUpperCase();
+  if (!config.domains.includes(domain)) {
+    console.error(`Unknown domain: ${domain}. Known: ${config.domains.join(', ')}`);
+    process.exit(1);
+  }
+
+  const dir = vaultPath('epics');
+
+  return withDirLock(dir, async () => {
+    const id = await nextEpicId(dir, domain);
+    const filePath = path.join(dir, `${id}-${slugify(opts.title)}.md`);
+
+    const data: Record<string, unknown> = {
+      id,
+      aliases: [id],
+      title: opts.title,
+      domain,
+      status: 'active',
+      created: today(),
+    };
+
+    await writeFile(filePath, matter.stringify(opts.body ?? DEFAULT_EPIC_BODY, data), 'utf-8');
+    return { id, filePath };
+  });
+}
+
+export async function epicNew(args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
     options: {
@@ -26,46 +75,8 @@ export async function epicNew(args: string[]): Promise<void> {
     process.exit(1);
   }
 
-  const domain = values.domain.toUpperCase();
-  if (!config.domains.includes(domain)) {
-    console.error(`Unknown domain: ${domain}. Known: ${config.domains.join(', ')}`);
-    process.exit(1);
-  }
-
-  const dir = vaultPath('epics');
-  const id = await nextEpicId(dir, domain);
-  const slug = slugify(values.title);
-  const filename = `${id}-${slug}.md`;
-  const filePath = path.join(dir, filename);
-  const now = today();
-
-  const data: Record<string, unknown> = {
-    id,
-    aliases: [id],
-    title: values.title,
-    domain,
-    status: 'active',
-    created: now,
-  };
-
-  const body = [
-    '',
-    '## Overview',
-    '',
-    '',
-    '## Tasks',
-    '',
-    '```dataview',
-    'TABLE status, assignee, sprint, points, title',
-    'FROM "tasks"',
-    'WHERE parent = this.file.link',
-    'SORT status ASC',
-    '```',
-    '',
-  ].join('\n');
-
-  await writeFile(filePath, matter.stringify(body, data), 'utf-8');
-  console.log(`Created: epics/${filename} (${id})`);
+  const { id, filePath } = await createEpic({ domain: values.domain, title: values.title });
+  console.log(`Created: epics/${path.basename(filePath)} (${id})`);
 }
 
 function resolveEpicId(raw: string): string {
@@ -120,13 +131,13 @@ export async function epicClose(args: string[]): Promise<void> {
   }
 
   const file = await read<EpicData>(filePath);
-  if (file.data.status === 'done') {
-    console.log(`${id} is already done.`);
+  if (isClosed(file.data.status)) {
+    console.log(`${id} is already ${file.data.status}.`);
     return;
   }
 
   const tasks = await getChildTasks(id);
-  const pending = tasks.filter((t) => t.status !== 'done');
+  const pending = tasks.filter((t) => !isClosed(t.status));
 
   if (pending.length) {
     console.error(`Cannot close ${id} — ${pending.length} task(s) not done:`);
@@ -134,8 +145,10 @@ export async function epicClose(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  await update(filePath, { status: 'done' });
-  console.log(`Closed ${id}: status → done (${tasks.length}/${tasks.length} tasks done)`);
+  // An epic whose every ticket was dropped was itself dropped, not delivered.
+  const status = tasks.length > 0 && tasks.every((t) => t.status === 'canceled') ? 'canceled' : 'done';
+  await update(filePath, { status });
+  console.log(`Closed ${id}: status → ${status} (${tasks.filter((t) => t.status === 'done').length} done, ${tasks.filter((t) => t.status === 'canceled').length} canceled)`);
 }
 
 export async function epicAssign(args: string[]): Promise<void> {
@@ -201,7 +214,7 @@ async function progressByEpic(epicIds: string[]): Promise<Record<string, { total
     if (!f.endsWith('.md')) continue;
     const file = await read<TaskData>(path.join(dir, f));
     const parent = stripWikilink(file.data.parent || '');
-    if (parent && progress[parent] !== undefined) {
+    if (parent && progress[parent] !== undefined && file.data.status !== 'canceled') {
       progress[parent].total++;
       if (file.data.status === 'done') progress[parent].done++;
     }
@@ -298,8 +311,9 @@ export async function epicShow(args: string[]): Promise<void> {
 
   const body = stripDataviewBlocks(stripBodyWikilinks(file.content.trim())).trim();
 
+  const live = tasks.filter((t) => t.status !== 'canceled');
   const doneTasks = tasks.filter((t) => t.status === 'done').length;
-  const totalPts = tasks.reduce((s, t) => s + (t.points || 0), 0);
+  const totalPts = live.reduce((s, t) => s + (t.points || 0), 0);
   const donePts = tasks.filter((t) => t.status === 'done').reduce((s, t) => s + (t.points || 0), 0);
 
   const headers = ['ID', 'Type', 'Status', assigneeLabel(), 'Pts', 'Sprint', 'Title'];
@@ -318,7 +332,7 @@ export async function epicShow(args: string[]): Promise<void> {
     console.log(`- **Domain:** ${d.domain}`);
     console.log(`- **Status:** ${d.status}`);
     console.log(`- **Created:** ${d.created}`);
-    console.log(`- **Progress:** ${doneTasks}/${tasks.length} tasks done, ${donePts}/${totalPts} pts`);
+    console.log(`- **Progress:** ${doneTasks}/${live.length} tasks done, ${donePts}/${totalPts} pts`);
     console.log('\n---\n');
     if (body) console.log(body);
     if (tasks.length) {
@@ -334,7 +348,7 @@ export async function epicShow(args: string[]): Promise<void> {
   const meta = [d.domain, colorStatus(d.status), dim(d.created)];
   console.log(meta.join(' · '));
   const ptsLabel = totalPts > 0 ? dim(` (${donePts}/${totalPts} pts)`) : '';
-  console.log(`${bold('Progress:')} ${progressBar(doneTasks, tasks.length, 20, 'tasks')}${ptsLabel}`);
+  console.log(`${bold('Progress:')} ${progressBar(doneTasks, live.length, 20, 'tasks')}${ptsLabel}`);
   console.log(dim('─'.repeat(termWidth)));
 
   if (body) console.log(body);

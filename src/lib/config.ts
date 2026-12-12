@@ -21,6 +21,11 @@ export function rootPath(...segments: string[]): string {
   return path.join(ROOT, ...segments);
 }
 
+/** done or canceled: the ticket needs no more work. */
+export function isClosed(status: string): boolean {
+  return status === 'done' || status === 'canceled';
+}
+
 export function today(): string {
   return new Date().toISOString().slice(0, 10);
 }

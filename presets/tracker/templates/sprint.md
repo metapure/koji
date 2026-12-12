@@ -29,6 +29,6 @@ Items not completed by sprint end.
 ```dataview
 TABLE status, assignee, points, title
 FROM "tasks"
-WHERE sprint = this.file.link AND status != "done"
+WHERE sprint = this.file.link AND status != "done" AND status != "canceled"
 SORT points DESC
 ```

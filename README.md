@@ -128,7 +128,7 @@ koji/
     cli.ts              CLI entry point and command routing
     types.ts            TypeScript interfaces (GojiraConfig, TaskData, etc.)
     gojira.conf.ts      koji's own config (dogfooding)
-    lib/                Engine modules (14 files)
+    lib/                Engine modules (17 files)
   vault/                koji's own task vault
   presets/
     tracker/            Sprint board preset

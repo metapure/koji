@@ -83,6 +83,7 @@ backlog → todo → in-progress → review → done
 | **in-progress** | Someone is actively working on it right now. |
 | **review** | Work is done, awaiting code review or verification. |
 | **done** | Shipped, merged, verified. No further action needed. |
+| **canceled** | Dropped without being built: a superseded design or a product call. Reachable from any status. Like done, it does not carry over and does not block an epic close. |
 
 **Rules:**
 - Only move forward through statuses (no skipping, no going back unless something is genuinely reopened)
